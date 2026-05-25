@@ -1,0 +1,9 @@
+.env
+token.json
+__pycache__/
+*.pyc
+output/
+/data/audio_data.json
+/data/audio
+/data/fonti
+package*.json
