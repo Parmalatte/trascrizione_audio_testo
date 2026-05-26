@@ -5,7 +5,7 @@ Orchestrazione della pipeline:
   2. Raccogli sezioni audio
   3. Per ogni audio: trascrivi → analizza → riformula → salva .md
   4. Salva JSON intermedio
-  5. Genera file aggregati (TRASCRIZIONI_SOBRIE.md, SOMMARIO.md)
+  5. Genera file aggregato (final.md)
 
 La pipeline usa un ThreadPoolExecutor esplicito per eseguire le chiamate
 Gemini (sincrone/bloccanti) in thread separati senza bloccare l'event loop.
@@ -79,10 +79,10 @@ async def run(
 
     _save_json(sections, doc_title, output_json)
     _save_refined(sections, doc_title, generated_at, out_root)
-
+    
     print(f"\n✅ Elaborazione completata.")
     print(f"📁 Output:                {out_root}/")
-    print(f"📄 Trascrizioni sobrie:   {out_root / f'{doc_title}_final.md'}")
+    print(f"📄 Trascrizioni formali:  {out_root / 'final.md'}")
     print(f"📊 JSON intermedio:       {output_json}")
     print(f"🎵 Audio processati:      {total}")
 
@@ -115,6 +115,10 @@ async def _process_audio(
                 pool, gm.transcribe_audio, audio.audio_path, sources_text
             )
             log.info("    [Step 1] OK — %d caratteri", len(audio.transcript))
+            # Post-processing: deduplicazione
+            log.info("    [Step 1] Deduplicazione paragrafi…")
+            audio.transcript = gm.deduplicate_transcript(audio.transcript)
+            log.info("    [Step 1] Deduplicazione OK — %d caratteri", len(audio.transcript))
         except Exception as exc:
             log.error("    [Step 1] Errore: %s", exc)
             audio.transcript = ""
@@ -128,8 +132,8 @@ async def _process_audio(
                 audio.transcript, "N/D", sources_text
             )
             _apply_meta(audio, meta)
-            log.info("    [Step 2] '%s' — %d punti, %d argomenti",
-                     audio.title,
+            log.info("    [Step 2] '%s' [%s] — %d punti, %d argomenti",
+                     audio.title, audio.content_type,
                      len(audio.key_points), len(audio.topics))
         except Exception as exc:
             log.error("    [Step 2] Errore analisi: %s", exc)
@@ -163,6 +167,8 @@ def _load_from_cache(audio: AudioInfo, md_path: Path) -> None:
     """
     Ripopola audio con i dati estratti dal file .md esistente.
     Estrae trascrizione, titolo e argomenti per evitare ri-elaborazioni costose.
+    I campi non presenti nel .md (summary, key_points, ecc.) restano vuoti:
+    la pipeline li salterà o li rigenererà in base ai flag needs_*.
     """
     content = md_path.read_text(encoding="utf-8")
     log.info("    [Cache] File esistente trovato")
@@ -183,15 +189,16 @@ def _load_from_cache(audio: AudioInfo, md_path: Path) -> None:
 # ═══════════════════════════════════════════════════════════════════════════
 
 def _apply_meta(audio: AudioInfo, meta: dict) -> None:
-    audio.title      = meta["title"]
-    audio.summary    = meta["summary"]
-    audio.topics     = meta["topics"]
-    audio.key_points = meta["key_points"]
+    audio.title         = meta["title"]
+    audio.summary       = meta["summary"]
+    audio.topics        = meta["topics"]
+    audio.key_points    = meta["key_points"]
 
 
 def _apply_fallback_meta(audio: AudioInfo) -> None:
-    audio.title   = audio.title or Path(audio.audio_path).stem
-    audio.summary = audio.summary or "Trascrizione non disponibile — analisi saltata."
+    audio.title        = audio.title or Path(audio.audio_path).stem
+    audio.content_type = audio.content_type or "altro"
+    audio.summary      = audio.summary or "Trascrizione non disponibile — analisi saltata."
 
 
 def _save_json(sections: list[Section], doc_title: str, output_json: str) -> None:
@@ -222,7 +229,4 @@ def _save_refined(
     sections: list[Section], doc_title: str, generated_at: str, out_root: Path
 ) -> None:
     content = render_refined_md(sections, doc_title, generated_at)
-    (out_root / f"{doc_title}_final.md").write_text(content, encoding="utf-8")
-
-
-
+    (out_root / "final.md").write_text(content, encoding="utf-8")

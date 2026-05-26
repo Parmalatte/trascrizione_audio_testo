@@ -7,3 +7,4 @@ output/
 /data/audio
 /data/fonti
 package*.json
+.DS_Store
